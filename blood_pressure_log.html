@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Blood pressure log</title>
+<style>
+:root{--bg:#f7f6f3;--fg:#1f1f1d;--mut:#6b6a66;--card:#fff;--line:#d9d7d0;--acc:#b3261e;--accfg:#fff;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#171716;--fg:#ecebe6;--mut:#a09f98;--card:#222221;--line:#3a3a38;--acc:#e5675f;--accfg:#171716;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#171716;--fg:#ecebe6;--mut:#a09f98;--card:#222221;--line:#3a3a38;--acc:#e5675f;--accfg:#171716;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*,*::before,*::after{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:980px;margin:0 auto;padding:24px 16px 40px;display:grid;gap:24px;grid-template-columns:minmax(0,320px) minmax(0,1fr);align-items:start}
+@media(max-width:760px){.wrap{grid-template-columns:1fr}}
+h1{font-size:1.25rem;margin:0}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;display:grid;gap:16px}
+label,.lbl{font-size:.8rem;color:var(--mut);display:block;margin-bottom:4px}
+input{width:100%;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
+.seg{display:flex;gap:8px}
+.seg button{flex:1;font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--acc);color:var(--accfg);border-color:var(--acc)}
+.names{display:grid;gap:10px}
+.dl{font:inherit;font-weight:600;padding:10px 14px;border:0;border-radius:8px;background:var(--acc);color:var(--accfg);cursor:pointer}
+.dl:disabled{opacity:.5;cursor:default}
+.msg{font-size:.85rem;color:var(--mut);margin:0}
+.msg:empty{display:none}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.lang{flex:none}
+.lang button{flex:none;padding:4px 12px}
+.prev{display:flex;flex-direction:column;align-items:center;gap:10px}
+.two{display:grid;grid-template-rows:1fr 1fr;gap:10px}
+.pager{display:flex;align-items:center;gap:12px}
+.pager[hidden]{display:none}
+.pager button{font:inherit;padding:4px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);cursor:pointer}
+.pager button:disabled{opacity:.4;cursor:default}
+canvas{width:100%;max-width:520px;height:auto;background:#fff;border:1px solid var(--line);box-shadow:0 2px 12px rgba(0,0,0,.15)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="panel">
+    <div class="top"><h1 id="ttl"></h1><div class="seg lang" id="lang"><button data-l="pl">PL</button><button data-l="en">EN</button></div></div>
+    <div class="two"><div><label for="month" id="lMonth"></label><input type="month" id="month"></div><div><label for="monthTo" id="lTo"></label><input type="month" id="monthTo"></div></div>
+    <div><span class="lbl" id="lCols"></span>
+      <div class="seg" id="seg"><button data-n="1">1</button><button data-n="2">2</button><button data-n="3">3</button></div>
+    </div>
+    <div class="names" id="names"></div>
+    <button class="dl" id="dl"></button>
+    <p class="msg" id="msg"></p>
+  </div>
+  <div class="prev"><canvas id="sheet" aria-label="Preview of the A4 sheet"></canvas><div class="pager" id="pager" hidden><button id="pp">‹</button><span id="pn"></span><button id="pnx">›</button></div></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
+const I18N={
+ pl:{ttl:'Dziennik ciśnienia i tętna',month:'Od miesiąca',to:'Do miesiąca',cols:'Liczba kolumn pomiarowych',col:'Nazwa kolumny ',dl:'Pobierz PDF',date:'Data',bp:'Ciśnienie',pulse:'Tętno',aria:'Podgląd arkusza A4',fail:'Nie udało się zapisać PDF',def:{1:['Pomiar'],2:['Rano','Wieczór'],3:['Rano','Południe','Wieczór']}},
+ en:{ttl:'Blood pressure & heart rate log',month:'From month',to:'To month',cols:'Input columns',col:'Column name ',dl:'Download PDF',date:'Date',bp:'Blood pressure',pulse:'Pulse',aria:'Preview of the A4 sheet',fail:'Couldn’t save the PDF',def:{1:['Measurement'],2:['Morning','Evening'],3:['Morning','Midday','Evening']}}
+};
+let lang='pl',n=2;
+const names={1:[],2:[],3:[]};
+const tr=k=>I18N[lang][k];
+const cn=i=>names[n][i]??I18N[lang].def[n][i];
+const $=id=>document.getElementById(id);
+const mon=$('month'),monTo=$('monthTo'),cv=$('sheet'),btn=$('dl'),msg=$('msg');
+let page=0;const cap=24;
+const S=200/25.4, F='Helvetica, Arial, sans-serif';
+cv.width=Math.round(210*S);cv.height=Math.round(297*S);
+const t0=new Date();
+mon.value=t0.getFullYear()+'-'+String(t0.getMonth()+1).padStart(2,'0');monTo.value=mon.value;
+
+function buildNames(){
+  const box=$('names');box.textContent='';
+  I18N[lang].def[n].forEach((_,i)=>{
+    const w=document.createElement('div'),l=document.createElement('label'),inp=document.createElement('input');
+    l.textContent=tr('col')+(i+1);l.htmlFor='nm'+i;
+    inp.type='text';inp.id='nm'+i;inp.value=cn(i);inp.maxLength=24;
+    inp.oninput=()=>{names[n][i]=inp.value;draw()};
+    w.append(l,inp);box.append(w);
+  });
+  document.querySelectorAll('#seg button').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.n===n)));
+}
+
+function drawMonth(y,m){
+  const days=new Date(y,m,0).getDate(), c=cv.getContext('2d'), k=v=>v*S;
+  const box=(x,yy,w,h)=>c.fillRect(k(x),k(yy),k(w),k(h));
+  const mv=(x,yy)=>c.moveTo(k(x),k(yy)), ln=(x,yy)=>c.lineTo(k(x),k(yy));
+  const font=(wt,s)=>{c.font=`${wt} ${k(s)}px ${F}`};
+  const txt=(t,x,yy)=>c.fillText(t,k(x),k(yy));
+  c.fillStyle='#fff';box(0,0,210,297);
+  c.fillStyle='#111';c.textBaseline='middle';c.textAlign='left';
+  font('bold',7);
+  const mt=new Date(y,m-1,1).toLocaleDateString(lang,{month:'long',year:'numeric'});
+  txt(mt.charAt(0).toUpperCase()+mt.slice(1),12,15);
+
+  const L=12,T=24,dw=22,tw=186,h1=8,h2=7,gw=(tw-dw)/n,bw=gw*.62,rh=Math.min(9.5,(261-h1-h2)/days),H=h1+h2+rh*days,by=T+h1+h2;
+  c.fillStyle='#ececec';box(L,T,tw,h1+h2);
+  c.fillStyle='#f4f4f4';
+  for(let d=1;d<=days;d++){const wd=new Date(y,m-1,d).getDay();if(wd===0||wd===6)box(L,by+(d-1)*rh,tw,rh)}
+
+  c.strokeStyle='#333';c.lineWidth=k(.25);c.beginPath();
+  for(let r=0;r<=days;r++){mv(L,by+r*rh);ln(L+tw,by+r*rh)}
+  mv(L+dw,T+h1);ln(L+tw,T+h1);
+  for(let g=0;g<n;g++){const x=L+dw+g*gw+bw;mv(x,T+h1);ln(x,T+H)}
+  c.stroke();
+  c.lineWidth=k(.6);c.beginPath();
+  for(let g=0;g<=n;g++){const x=L+dw+g*gw;mv(x,T);ln(x,T+H)}
+  c.stroke();c.strokeRect(k(L),k(T),k(tw),k(H));
+
+  c.fillStyle='#111';c.textAlign='center';
+  font('bold',3.8);txt(tr('date'),L+dw/2,T+(h1+h2)/2);
+  for(let g=0;g<n;g++){
+    const gx=L+dw+g*gw,t=(cn(g)||'').trim();
+    let fs=4.4;font('bold',fs);
+    while(fs>2&&c.measureText(t).width/S>gw-3){fs-=.2;font('bold',fs)}
+    txt(t,gx+gw/2,T+h1/2);
+    font('normal',3.2);
+    txt(tr('bp'),gx+bw/2,T+h1+h2/2);txt(tr('pulse'),gx+bw+(gw-bw)/2,T+h1+h2/2);
+  }
+  c.textAlign='left';
+  for(let d=1;d<=days;d++){
+    const yy=by+(d-.5)*rh;
+    c.fillStyle='#111';font('bold',3.8);txt(String(d),L+2.5,yy);
+    c.fillStyle='#666';font('normal',3.2);
+    txt(new Date(y,m-1,d).toLocaleDateString(lang,{weekday:'short'}),L+10,yy);
+    c.strokeStyle='#8a8a8a';c.lineWidth=k(.3);c.beginPath();
+    for(let g=0;g<n;g++){const cx=L+dw+g*gw+bw/2;mv(cx+1.6,yy-rh*.3);ln(cx-1.6,yy+rh*.3)}
+    c.stroke();
+  }
+}
+
+document.querySelectorAll('#seg button').forEach(b=>b.onclick=()=>{n=+b.dataset.n;buildNames();draw()});
+document.querySelectorAll('#lang button').forEach(b=>b.onclick=()=>{lang=b.dataset.l;applyLang()});
+const ym=i=>Math.floor(i/12)+'-'+String(i%12+1).padStart(2,'0');
+function months(){
+  const a=mon.value.split('-').map(Number);let b=monTo.value.split('-').map(Number);
+  if(!a[0]||!a[1])return [];
+  if(!b[0]||!b[1]||b[0]*12+b[1]<a[0]*12+a[1])b=a;
+  const out=[],s=a[0]*12+a[1]-1,e=Math.min(b[0]*12+b[1]-1,s+cap-1);
+  for(let i=s;i<=e;i++)out.push([Math.floor(i/12),i%12+1]);
+  return out;
+}
+function draw(){
+  const l=months();if(!l.length)return;
+  page=Math.min(page,l.length-1);
+  monTo.min=mon.value;monTo.max=ym(l[0][0]*12+l[0][1]-1+cap-1);
+  drawMonth(l[page][0],l[page][1]);
+  $('pager').hidden=l.length<2;
+  $('pn').textContent=(page+1)+' / '+l.length;
+  $('pp').disabled=page===0;$('pnx').disabled=page===l.length-1;
+}
+mon.oninput=()=>{if(!monTo.value||monTo.value<mon.value)monTo.value=mon.value;page=0;draw()};
+monTo.oninput=()=>{if(monTo.value<mon.value)monTo.value=mon.value;draw()};
+$('pp').onclick=()=>{page--;draw()};
+$('pnx').onclick=()=>{page++;draw()};
+function applyLang(){
+  document.documentElement.lang=lang;document.title=tr('ttl');
+  $('ttl').textContent=tr('ttl');$('lMonth').textContent=tr('month');$('lTo').textContent=tr('to');$('lCols').textContent=tr('cols');
+  btn.textContent=tr('dl');cv.setAttribute('aria-label',tr('aria'));
+  document.querySelectorAll('#lang button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.l===lang)));
+  msg.textContent='';
+  buildNames();draw();
+}
+applyLang();
+
+btn.onclick=async()=>{
+  btn.disabled=true;
+  if(!window.jspdf)return;
+  setTimeout(()=>{btn.disabled=false;}, 800);
+  msg.textContent='';
+  try{
+    const l=months(),doc=new window.jspdf.jsPDF({unit:'mm',format:'a4',orientation:'portrait'});
+    l.forEach(([y,m],i)=>{drawMonth(y,m);if(i)doc.addPage('a4','portrait');doc.addImage(cv.toDataURL('image/png'),'PNG',0,0,210,297,undefined,'FAST')});
+    draw();
+    const p=([y,m])=>y+'-'+String(m).padStart(2,'0');
+    await doc.save('blood-pressure-'+p(l[0])+(l.length>1?'_'+p(l[l.length-1]):'')+'.pdf');
+  }catch(e){
+    if(!e||e.code!=='declined')msg.textContent=tr('fail')+' ('+((e&&(e.code||e.message))||'error')+').';
+  }
+};
+</script>
+</body>
+</html>
